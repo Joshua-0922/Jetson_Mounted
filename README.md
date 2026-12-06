@@ -11,6 +11,7 @@ Jetson(컴패니언 컴퓨터)에서 Pixhawk(PX4)를 offboard 속도 명령으�
 | `ros2_ws/src/drone_controller` | 속도 명령을 PX4 `TrajectorySetpoint`(offboard)로 보내는 노드 |
 | `ros2_ws/src/payload_drop` | 지상 PC → 무선(MAVLink) `DO_SET_ACTUATOR`로 FMU PWM 서보(MG90S) 투하, PX4 ulog로 투하 지연(명령 → 출력 → 분리 센서) 단계별 측정 |
 | `ros2_ws/src/imx219_camera` | IMX219 CSI 카메라 → `/camera/image_raw` (Argus ISP + 소프트웨어 AWB, `header.stamp` = 센서 SOF 시각), `/camera/camera_info`(캘리브레이션 값: `config/imx219_calibration.yaml`) |
+| `ros2_ws/src/flight_recorder` | 명령(`recorder_ctl start/stop`) 또는 시동 시 카메라 프레임(JPEG) + PX4 odometry/상태를 `~/flight_logs/<세션>/`에 저장 (후처리용). `flight_record.launch.py`가 Agent·카메라·기록 노드를 함께 실행 |
 | `ros2_ws/src/yolo_detector` | `/camera/image_raw` → YOLO(`models/best.pt`, `x_marker`) → `/yolo/detections`, `/yolo/image_annotated`, `/yolo/timing` |
 | `sitl/gazebo_models` | Gazebo 기체·페이로드·월드와 PX4 airframe(`4900_gz_x500_drop`). Jetson 또는 PC에서 SITL 검증할 때 사용 |
 | `scripts/` | Jetson 설치(`setup_jetson.sh`)·점검(`verify_jetson.sh`), Pixhawk USB uXRCE-DDS 설정(`px4_usb_xrce.py`), 링크 지연 측정(`measure_link_latency.py`), YOLO 부하(`yolo_load.py`), 카메라→YOLO 지연 측정(`measure_yolo_latency.py`, `argus_sof_probe.cpp`), 카메라 초점·캘리브레이션(`focus_viewer.py`, `calibrate_camera.py`) |
