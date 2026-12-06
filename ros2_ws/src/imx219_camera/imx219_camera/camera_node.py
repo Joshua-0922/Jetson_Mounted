@@ -13,12 +13,15 @@ strong magenta cast (measured R/G=1.68, B/G=1.60 on a white-lit scene). The
 it is the default, and a software gray-world AWB trims the remaining cast and
 follows lighting changes.
 """
+import os
 import threading
 import time
 
 import cv2
 import numpy as np
 import rclpy
+import yaml
+from ament_index_python.packages import get_package_share_directory
 from cv_bridge import CvBridge
 from rclpy.node import Node
 from rclpy.time import Time
@@ -70,6 +73,20 @@ def apply_gains(frame, gains_bgr):
     return cv2.transform(frame, np.diag(np.asarray(gains_bgr, np.float32)))
 
 
+def load_camera_info(path):
+    """CameraInfo from a camera_calibration-style YAML (see config/)."""
+    with open(path) as f:
+        c = yaml.safe_load(f)
+    info = CameraInfo()
+    info.width, info.height = int(c['image_width']), int(c['image_height'])
+    info.distortion_model = c.get('distortion_model', 'plumb_bob')
+    info.d = [float(v) for v in c['distortion_coefficients']['data']]
+    info.k = [float(v) for v in c['camera_matrix']['data']]
+    info.r = [float(v) for v in c['rectification_matrix']['data']]
+    info.p = [float(v) for v in c['projection_matrix']['data']]
+    return info
+
+
 class Imx219CameraNode(Node):
     def __init__(self):
         super().__init__('imx219_camera')
@@ -83,6 +100,11 @@ class Imx219CameraNode(Node):
         # header.stamp: 'sof' = sensor start-of-frame (first row read out), 'receive' =
         # time the frame reached this node (~50 ms later)
         self.declare_parameter('stamp', 'sof')
+        # camera_info: calibration YAML. '' = config/imx219_calibration.yaml of this
+        # package, 'none' = publish size only. The calibration is valid only for the
+        # resolution, sensor mode and flip_method it was taken with (1280x720, flip 0)
+        # and for the lens focus position at that time.
+        self.declare_parameter('calibration_file', '')
         # --- colour ---
         self.declare_parameter('wbmode', 3)          # Argus WB preset, 3 = fluorescent
         self.declare_parameter('saturation', 1.0)    # Argus saturation 0..2
@@ -117,6 +139,8 @@ class Imx219CameraNode(Node):
         self.info_pub = self.create_publisher(CameraInfo, 'camera_info', qos)
         self.bridge = CvBridge()
 
+        self.info = self._load_calibration(p('calibration_file'), p('flip_method'))
+
         pipeline = build_pipeline(p('sensor_id'), self.width, self.height, p('fps'),
                                   p('flip_method'), p('wbmode'), p('saturation'))
         self.get_logger().info(f'GStreamer pipeline: {pipeline}')
@@ -130,6 +154,34 @@ class Imx219CameraNode(Node):
         self._thread = threading.Thread(target=self._capture_loop, daemon=True)
         self._thread.start()
         self.create_timer(5.0, self._report)
+
+    def _load_calibration(self, path, flip_method):
+        """Calibrated CameraInfo, or None (size only) if unavailable / not applicable."""
+        if path == 'none':
+            self.get_logger().info('camera_info: uncalibrated (calibration_file=none)')
+            return None
+        if not path:
+            path = os.path.join(get_package_share_directory('imx219_camera'),
+                                'config', 'imx219_calibration.yaml')
+        try:
+            info = load_camera_info(path)
+        except Exception as e:  # noqa: BLE001
+            self.get_logger().error(f'camera_info: cannot load {path}: {e!r} -> uncalibrated')
+            return None
+        if (info.width, info.height) != (self.width, self.height):
+            self.get_logger().error(
+                f'camera_info: calibration is {info.width}x{info.height} but the stream is '
+                f'{self.width}x{self.height} -> publishing uncalibrated')
+            return None
+        if flip_method != 0:
+            self.get_logger().error(
+                f'camera_info: calibration was taken with flip_method=0, stream uses '
+                f'{flip_method} -> publishing uncalibrated')
+            return None
+        self.get_logger().info(
+            f'camera_info: {path} (fx {info.k[0]:.1f} fy {info.k[4]:.1f} '
+            f'cx {info.k[2]:.1f} cy {info.k[5]:.1f})')
+        return info
 
     def _capture_loop(self):
         try:
@@ -162,9 +214,11 @@ class Imx219CameraNode(Node):
             msg.header.frame_id = self.frame_id
             self.image_pub.publish(msg)
 
-            info = CameraInfo()  # uncalibrated: size only
+            info = self.info
+            if info is None:  # uncalibrated: size only
+                info = CameraInfo()
+                info.width, info.height = frame.shape[1], frame.shape[0]
             info.header = msg.header
-            info.width, info.height = frame.shape[1], frame.shape[0]
             self.info_pub.publish(info)
             self._frames += 1
             if sof_mono is not None:

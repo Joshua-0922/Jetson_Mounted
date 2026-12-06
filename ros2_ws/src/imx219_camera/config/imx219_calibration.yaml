@@ -1,0 +1,23 @@
+# rms reprojection error: 0.2941 px, 50 views
+# focal length fixed to known-distance measurement (29.4 mm squares at 4485 mm, 6.977 x 6.959 px/square);
+# cx, cy, distortion from 50 checkerboard views. Sensor mode 1920x1080 scaled to 1280x720, flip_method 0.
+image_width: 1280
+image_height: 720
+camera_name: imx219
+camera_matrix:
+  rows: 3
+  cols: 3
+  data: [1064.3415, 0, 697.23557, 0, 1061.5637, 403.09611, 0, 0, 1]
+distortion_model: plumb_bob
+distortion_coefficients:
+  rows: 1
+  cols: 5
+  data: [-0.30909446, 0.10984688, 0.0015349138, 0.0071356908, 0]
+rectification_matrix:
+  rows: 3
+  cols: 3
+  data: [1, 0, 0, 0, 1, 0, 0, 0, 1]
+projection_matrix:
+  rows: 3
+  cols: 4
+  data: [1064.3415, 0, 697.23557, 0, 0, 1061.5637, 403.09611, 0, 0, 0, 1, 0]

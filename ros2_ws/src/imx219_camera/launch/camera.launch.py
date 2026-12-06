@@ -15,6 +15,8 @@ def generate_launch_description():
         'awb': ('grayworld', str), 'awb_alpha': ('0.1', float),
         'awb_max_gain': ('2.0', float),
         'stamp': ('sof', str),
+        # camera_info calibration YAML: '' = packaged default, 'none' = uncalibrated
+        'calibration_file': ('', str),
     }
     decls = [DeclareLaunchArgument(k, default_value=v) for k, (v, _) in args.items()]
     params = {k: ParameterValue(LaunchConfiguration(k), value_type=t)

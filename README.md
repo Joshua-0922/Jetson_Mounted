@@ -10,10 +10,10 @@ Jetson(컴패니언 컴퓨터)에서 Pixhawk(PX4)를 offboard 속도 명령으�
 | `ros2_ws/src/drop_policy` | 정책 추론 + 미션 상태기계 ROS 2 노드 (numpy 전용, torch 불필요). 가중치는 `models/drop_policy_models.npz` |
 | `ros2_ws/src/drone_controller` | 속도 명령을 PX4 `TrajectorySetpoint`(offboard)로 보내는 노드 |
 | `ros2_ws/src/payload_drop` | 지상 PC → 무선(MAVLink) `DO_SET_ACTUATOR`로 FMU PWM 서보(MG90S) 투하, PX4 ulog로 투하 지연(명령 → 출력 → 분리 센서) 단계별 측정 |
-| `ros2_ws/src/imx219_camera` | IMX219 CSI 카메라 → `/camera/image_raw` (Argus ISP + 소프트웨어 AWB, `header.stamp` = 센서 SOF 시각) |
+| `ros2_ws/src/imx219_camera` | IMX219 CSI 카메라 → `/camera/image_raw` (Argus ISP + 소프트웨어 AWB, `header.stamp` = 센서 SOF 시각), `/camera/camera_info`(캘리브레이션 값: `config/imx219_calibration.yaml`) |
 | `ros2_ws/src/yolo_detector` | `/camera/image_raw` → YOLO(`models/best.pt`, `x_marker`) → `/yolo/detections`, `/yolo/image_annotated`, `/yolo/timing` |
 | `sitl/gazebo_models` | Gazebo 기체·페이로드·월드와 PX4 airframe(`4900_gz_x500_drop`). Jetson 또는 PC에서 SITL 검증할 때 사용 |
-| `scripts/` | Jetson 설치(`setup_jetson.sh`)·점검(`verify_jetson.sh`), Pixhawk USB uXRCE-DDS 설정(`px4_usb_xrce.py`), 링크 지연 측정(`measure_link_latency.py`), YOLO 부하(`yolo_load.py`), 카메라→YOLO 지연 측정(`measure_yolo_latency.py`, `argus_sof_probe.cpp`) |
+| `scripts/` | Jetson 설치(`setup_jetson.sh`)·점검(`verify_jetson.sh`), Pixhawk USB uXRCE-DDS 설정(`px4_usb_xrce.py`), 링크 지연 측정(`measure_link_latency.py`), YOLO 부하(`yolo_load.py`), 카메라→YOLO 지연 측정(`measure_yolo_latency.py`, `argus_sof_probe.cpp`), 카메라 초점·캘리브레이션(`focus_viewer.py`, `calibrate_camera.py`) |
 | `measurements/` | 실측 원자료(JSON) |
 | `docs/` | 배포 스택 결정(`sim2real_firmware_stack`), 시뮬 제어기 정렬(`sim2real_controller_alignment`), **실측 sim2real 파라미터·지연 모음(`sim2real_params/`)** |
 
@@ -162,6 +162,58 @@ python3 scripts/measure_yolo_latency.py --duration 60 --json measurements/yolo.j
 ```
 
 지연을 줄일 여지: TensorRT 엔진(`model:=...engine`)으로 추론 25 ms를 줄일 수 있습니다. 카메라와 검출을 한 프로세스로 합치면 14 + 9 ms 중 상당 부분(2.7 MB 이미지 복사와 전송)이 사라집니다.
+
+## 카메라 캘리브레이션 (IMX219)
+
+2026-12-06, 실내. 광각 IMX219 모듈을 CAM0에 연결, 센서 모드 2(1920×1080) → 1280×720 축소, `flip_method=0`.
+결과는 `ros2_ws/src/imx219_camera/config/imx219_calibration.yaml`에 있고, `imx219_camera` 노드가 시작할 때 읽어 `/camera/camera_info`로 내보냅니다.
+
+| 항목 | 값 |
+|---|---|
+| fx, fy | 1064.34, 1061.56 px |
+| cx, cy | 697.24, 403.10 px (표준오차 약 ±5 px) |
+| 왜곡 `plumb_bob` (k1, k2, p1, p2, k3) | −0.3091, 0.1098, 0.0015, 0.0071, 0 |
+| 재투영 오차(RMS) | 0.294 px (체커보드 50장) |
+| 화각(핀홀 기준) | 수평 약 62°, 수직 약 37° → 고도 6 m에서 바닥 약 7.2 × 4.1 m |
+
+**이 값이 유효한 조건.** 아래 중 하나라도 바뀌면 다시 캘리브레이션해야 합니다.
+- 렌즈 초점 위치(렌즈를 돌리면 fx, fy와 왜곡이 바뀝니다). 초점을 먼저 맞추고 렌즈를 고정한 뒤 캘리브레이션했습니다.
+- 해상도 1280×720과 센서 모드 2.
+- `flip_method=0`. 현재 장착 방향에서는 영상이 180° 뒤집혀 보입니다. `flip_method`를 바꾸면 cx, cy와 좌표 방향이 달라집니다.
+
+해상도나 `flip_method`가 다르면 노드는 캘리브레이션 값을 내보내지 않고(크기만 발행) 오류 로그를 남깁니다.
+다른 파일을 쓰려면 `calibration_file:=<경로>`, 끄려면 `calibration_file:=none`을 줍니다.
+
+### 방법
+
+1. **초점.** `scripts/focus_viewer.py`가 화면 가운데 영역의 선명도(Laplacian 분산)를 숫자로 보여 줍니다. 작업 거리에 무늬가 있는 대상을 두고 값이 최대가 되는 위치에서 렌즈를 고정합니다.
+2. **초점거리(fx, fy)는 거리 실측으로 구했습니다.** 체커보드(내부 코너 10×7, 한 칸 실측 29.4 mm)를 카메라 정면 4485 mm에 두면 한 칸이 6.977 × 6.959 px로 찍힙니다.
+   `fx = 픽셀/칸 × 거리 / 칸 크기 = 6.977 × 4485 / 29.4 = 1064.3`.
+3. **cx, cy와 왜곡은 체커보드 50장으로 구했습니다**(초점거리는 2의 값으로 고정). 보드를 1.2~2.4 m 거리에서 화면 전체로 옮기고 기울여 가며 찍었습니다.
+
+초점거리를 고정한 이유: 50장만으로 풀면 fx ≈ 1001(RMS 0.288 px)이 나오지만, 1064로 고정해도 RMS는 0.294 px로 거의 같습니다.
+보드가 화면에서 작게(가로 1280 px 중 중간값 156 px) 찍혀서 초점거리와 왜곡이 서로 상쇄되기 때문입니다.
+거리 실측은 초점거리를 직접 재는 방법이므로 그 값을 썼습니다. 두 값의 차이 6%는 화면 중심에서 1 m 떨어진 목표의 위치가 6 cm 달라지는 크기입니다.
+더 큰 보드를 쓰거나 보드가 화면의 1/3 이상을 차지하게 찍으면 사진만으로도 초점거리가 정해집니다.
+
+칸 크기는 반드시 자로 재십시오. 처음 알고 있던 값(15 mm)과 실측(29.4 mm)이 달랐습니다. 칸 크기는 K와 왜곡에는 영향이 없고, 거리 실측으로 구하는 초점거리에만 들어갑니다.
+
+```bash
+ros2 launch imx219_camera camera.launch.py                                  # 터미널 1
+python3 scripts/focus_viewer.py                                             # 초점 (r: 최고값 초기화, +/-: 영역 크기)
+python3 scripts/calibrate_camera.py --square 0.0294 --focal-from-distance 4.485      # 정면·실측 거리의 보드 → fx, fy
+python3 scripts/calibrate_camera.py --square 0.0294 --fix-focal 1064.34 1061.56      # 보드를 옮기며 수집, c: 계산, q: 종료
+cp ~/calib/imx219_calibration.yaml ros2_ws/src/imx219_camera/config/
+```
+
+`calibrate_camera.py`는 보드가 멈춰 있고 이미 찍은 자세와 다를 때 자동으로 한 장씩 저장합니다(`~/calib/images`, 다시 실행하면 이어서 수집).
+저장된 사진으로 다시 계산하려면 `--headless`를 붙입니다. 원본 사진(50장, 85 MB)은 저장소에 넣지 않았습니다.
+
+### 검출 픽셀 → 지면 위치
+
+왜곡을 보정한 픽셀 `(u, v)`와 고도 `Z`(카메라에서 지면까지)로부터, 카메라 좌표계에서 목표의 수평 위치는
+`X = (u − cx)·Z / fx`, `Y = (v − cy)·Z / fy`입니다. 카메라 축과 기체 축의 대응(영상의 위쪽이 기체의 어느 방향인지)과
+카메라 장착 오프셋은 아직 정하지 않았습니다.
 
 ## 가중치 갱신
 
